@@ -3,6 +3,12 @@ from pydantic import BaseModel
 
 from chatbot import graph
 from logger import get_logger
+from fastapi.responses import RedirectResponse
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    return RedirectResponse(url="/docs")
 
 logger = get_logger("triage_api")
 app = FastAPI(title="Message Triage Agent API", version="0.1.0")
