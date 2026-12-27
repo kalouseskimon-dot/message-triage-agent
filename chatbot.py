@@ -12,6 +12,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.checkpoint.memory import InMemorySaver
 
 from logger import get_logger
 
@@ -74,6 +75,9 @@ def search_policy_docs(query: str) -> str:
     if not matches:
         return "No relevant policy sections found."
     return "\n\n---\n\n".join(doc.page_content for doc in matches)
+
+def build_graph(checkpointer=None):
+    return builder.compile(checkpointer=checkpointer or InMemorySaver())
 
 
 @tool

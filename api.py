@@ -1,34 +1,24 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from chatbot import graph
+from chatbot import build_graph
 from logger import get_logger
-from fastapi.responses import RedirectResponse
-
-
-
 
 logger = get_logger("triage_api")
-app = FastAPI(title="Message Triage Agent API", version="0.1.0")
+app = FastAPI(title="Message Triage Agent API", version="0.2.0")
 
-@app.get("/", include_in_schema=False)
-def root() -> RedirectResponse:
-    return RedirectResponse(url="/docs")
+graph = build_graph()
 
 
 class ChatRequest(BaseModel):
     message: str
-    escalated: bool = False
+    thread_id: str = "default-thread"
 
 
 class ChatResponse(BaseModel):
     reply: str
     escalated: bool
-
-
-@app.get("/health")
-def health() -> dict:
-    return {"status": "ok"}
+    thread_id: str
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -37,23 +27,28 @@ def chat(req: ChatRequest) -> ChatResponse:
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
-    if req.escalated:
+    config = {"configurable": {"thread_id": req.thread_id}}
+
+    # Check if this thread was already escalated in an earlier turn
+    current_state = graph.get_state(config)
+    already_escalated = bool(current_state.values.get("escalated", False)) if current_state.values else False
+    if already_escalated:
         return ChatResponse(
             reply="This conversation has already been escalated to a human specialist.",
             escalated=True,
+            thread_id=req.thread_id,
         )
 
     try:
-        logger.info("POST /chat received | escalated=%s | msg=%r", req.escalated, text[:120])
-        result = graph.invoke({
-            "messages": [("user", text)],
-            "escalated": req.escalated,
-        })
+        result = graph.invoke({"messages": [("user", text)]}, config=config)
         last_msg = result["messages"][-1]
         reply_text = getattr(last_msg, "text", "") or str(last_msg.content)
         is_escalated = bool(result.get("escalated", False))
-        logger.info("POST /chat completed | escalated=%s", is_escalated)
-        return ChatResponse(reply=reply_text, escalated=is_escalated)
+        return ChatResponse(
+            reply=reply_text,
+            escalated=is_escalated,
+            thread_id=req.thread_id,
+        )
     except Exception as exc:
         logger.exception("Error handling /chat request: %s", exc)
         raise HTTPException(status_code=500, detail="Internal agent error.") from exc
