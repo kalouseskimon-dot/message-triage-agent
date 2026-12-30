@@ -8,7 +8,7 @@ load_dotenv()
 BASE_DIR = Path(__file__).parent
 POLICY_PATH = BASE_DIR / "support_policy.md"
 
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 DATA_DIR = Path(os.getenv("DATA_DIR", BASE_DIR / "data"))
 
 MAX_MESSAGE_CHARS = 2000
