@@ -1,54 +1,87 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+"""Run with a single worker: uvicorn api:app --workers 1  (locks and rate limits are per process)."""
+import threading
+import time
+import uuid
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 
-from chatbot import build_graph
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+import config
+import orders
+from auth import verify_token
+from chatbot import TriageService
 from logger import get_logger
 
 logger = get_logger("triage_api")
-app = FastAPI(title="Message Triage Agent API", version="0.2.0")
 
-graph = build_graph()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config.require("AUTH_SECRET")
+    orders.check_backend()
+    if not hasattr(app.state, "service"):
+        app.state.service = TriageService()
+    yield
+
+
+app = FastAPI(title="Message Triage Agent API", version="1.0.0", lifespan=lifespan)
+
+_locks = defaultdict(threading.Lock)
+_hits = defaultdict(deque)
+_guard = threading.Lock()
 
 
 class ChatRequest(BaseModel):
-    message: str
-    thread_id: str = "default-thread"
+    message: str = Field(max_length=config.MAX_MESSAGE_CHARS)
+    thread_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
 
 
 class ChatResponse(BaseModel):
     reply: str
     escalated: bool
+    ticket_id: int | None
     thread_id: str
 
 
+def current_customer(authorization: str = Header(default="")) -> str:
+    customer_id = verify_token(authorization.removeprefix("Bearer "))
+    if not customer_id:
+        raise HTTPException(401, "Invalid or expired token.")
+    return customer_id
+
+
+def rate_limit(customer_id: str) -> None:
+    now = time.monotonic()
+    with _guard:
+        hits = _hits[customer_id]
+        while hits and now - hits[0] > 60:
+            hits.popleft()
+        if len(hits) >= config.RATE_LIMIT_PER_MINUTE:
+            raise HTTPException(429, "Too many messages. Please wait a minute.")
+        hits.append(now)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
 @app.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest) -> ChatResponse:
+def chat(req: ChatRequest, request: Request, customer_id: str = Depends(current_customer)):
     text = req.message.strip()
     if not text:
-        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+        raise HTTPException(400, "Message cannot be empty.")
+    rate_limit(customer_id)
+    thread_id = req.thread_id or str(uuid.uuid4())
 
-    config = {"configurable": {"thread_id": req.thread_id}}
-
-    # Check if this thread was already escalated in an earlier turn
-    current_state = graph.get_state(config)
-    already_escalated = bool(current_state.values.get("escalated", False)) if current_state.values else False
-    if already_escalated:
-        return ChatResponse(
-            reply="This conversation has already been escalated to a human specialist.",
-            escalated=True,
-            thread_id=req.thread_id,
-        )
-
+    with _guard:
+        lock = _locks[f"{customer_id}:{thread_id}"]
     try:
-        result = graph.invoke({"messages": [("user", text)]}, config=config)
-        last_msg = result["messages"][-1]
-        reply_text = getattr(last_msg, "text", "") or str(last_msg.content)
-        is_escalated = bool(result.get("escalated", False))
-        return ChatResponse(
-            reply=reply_text,
-            escalated=is_escalated,
-            thread_id=req.thread_id,
-        )
+        with lock:
+            result = request.app.state.service.chat(customer_id, thread_id, text)
     except Exception as exc:
-        logger.exception("Error handling /chat request: %s", exc)
-        raise HTTPException(status_code=500, detail="Internal agent error.") from exc
+        logger.error("Error handling /chat | %s", type(exc).__name__)
+        raise HTTPException(500, "Internal error. Please try again.") from None
+    return ChatResponse(thread_id=thread_id, **{k: result[k] for k in ("reply", "escalated", "ticket_id")})
