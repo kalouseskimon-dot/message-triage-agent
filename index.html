@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support triage demo</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #eef1f4; color: #1c2430; }
+  main { max-width: 640px; margin: 0 auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding: 16px; gap: 12px; }
+  h1 { margin: 0; font-size: 1.25rem; }
+  p.note { margin: 4px 0 0; font-size: .85rem; color: #55606e; }
+  #log { flex: 1; overflow-y: auto; background: #fff; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 85%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user { align-self: flex-end; background: #1f5fbf; color: #fff; }
+  .bot { align-self: flex-start; background: #e8ecf1; }
+  .info { align-self: center; font-size: .8rem; background: #fff3cd; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; background: #1f5fbf; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .chips button, #reset { background: #fff; color: #1f5fbf; border: 1px solid #c5d3ea; font-size: .85rem; padding: 6px 10px; }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 10px; border: 1px solid #c3cad3; border-radius: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Support triage agent</h1>
+    <p class="note">Portfolio demo with made-up orders. Messages are sent to Google Gemini, so don't enter personal information.</p>
+  </header>
+  <div id="log" aria-live="polite"></div>
+  <div class="chips">
+    <button type="button">Where is my order ORD-101?</button>
+    <button type="button">How many days do I have to return an item?</button>
+    <button type="button">I want to speak to a human</button>
+    <button type="button" id="reset">New chat</button>
+  </div>
+  <form>
+    <input id="text" maxlength="2000" placeholder="Type a message" aria-label="Message" autocomplete="off">
+    <button id="send">Send</button>
+  </form>
+</main>
+<script>
+  const log = document.getElementById("log");
+  const input = document.getElementById("text");
+  const buttons = document.querySelectorAll("button");
+  let token = null, threadId = null, escalated = false;
+
+  function add(text, kind) {
+    const el = document.createElement("div");
+    el.className = "msg " + kind;
+    el.textContent = text;   // never innerHTML: replies are untrusted text
+    log.appendChild(el);
+    log.scrollTop = log.scrollHeight;
+    return el;
+  }
+
+  async function getToken() {
+    const res = await fetch("/demo-token");
+    if (!res.ok) throw new Error("Demo page is turned off.");
+    token = (await res.json()).token;
+  }
+
+  async function post(message) {
+    return fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ message, thread_id: threadId })
+    });
+  }
+
+  async function send(message) {
+    message = message.trim();
+    if (!message) return;
+    add(message, "user");
+    input.value = "";
+    buttons.forEach(b => b.disabled = true);
+    const waiting = add("Typing...", "bot");
+    try {
+      if (!token) await getToken();
+      let res = await post(message);
+      if (res.status === 401) { await getToken(); res = await post(message); }
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Request failed.");
+      threadId = data.thread_id;
+      waiting.textContent = data.reply;
+      if (data.escalated && !escalated) add("Escalated to a human: ticket #" + data.ticket_id, "info");
+      escalated = data.escalated;
+    } catch (err) {
+      waiting.textContent = "Something went wrong. " + err.message;
+    }
+    buttons.forEach(b => b.disabled = false);
+    log.scrollTop = log.scrollHeight;
+    input.focus();
+  }
+
+  document.querySelector("form").addEventListener("submit", e => {
+    e.preventDefault();
+    if (!document.getElementById("send").disabled) send(input.value);
+  });
+  document.querySelectorAll(".chips button:not(#reset)").forEach(b =>
+    b.addEventListener("click", () => send(b.textContent)));
+  function reset() {
+    threadId = null;
+    escalated = false;
+    log.replaceChildren();
+    add("Hi! Ask me about an order or our return policy.", "bot");
+  }
+  document.getElementById("reset").addEventListener("click", reset);
+  reset();
+</script>
+</body>
+</html>
