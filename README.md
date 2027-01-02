@@ -5,8 +5,6 @@ orders and hands the conversation to a human when it should.
 
 This is a learning project. Orders and policy are made up.
 
-![Chat demo](triage-agent-screenshot.png)
-
 ## How it decides
 
 ```mermaid
